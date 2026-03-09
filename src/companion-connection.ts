@@ -83,7 +83,9 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		this.isConnected = false
 
 		/* this.timer = */ setInterval(() => {
-			if (!this.#websocket || !this.isConnected) {
+			// Only reconnect if there's no socket at all, or the socket is fully closed
+			// Avoid calling connect() while a previous attempt is still in CONNECTING state
+			if (!this.#websocket || this.#websocket.readyState === WebSocket.CLOSED) {
 				console.log('Not connected?')
 				streamDeck.logger.info('Not connected, trying to reconnect')
 				this.connect()
@@ -129,7 +131,8 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		try {
 			if (this.#websocket !== undefined) {
 				streamDeck.logger.debug('Closing existing websocket')
-				this.#websocket.close()
+				// Use terminate() for immediate cleanup without waiting for close handshake
+				this.#websocket.terminate()
 			}
 		} catch (e) {
 			console.warn('Error closing websocket', e)
@@ -140,6 +143,12 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		websocket = this.#websocket = new WebSocket('ws://' + this.address + ':' + this.port)
 
 		websocket.onopen = () => {
+			// Ignore if this socket was replaced by a newer connect() call
+			if (this.#websocket !== websocket) {
+				websocket.terminate()
+				return
+			}
+
 			// Websocket is connected
 			console.log('[COMPANION]***** WEBSOCKET CONNECTED ****')
 			streamDeck.logger.debug('Websocket connected')
@@ -178,12 +187,27 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 			console.log('[COMPANION]***** WEBSOCKET CLOSED **** reason:', evt.code)
 			streamDeck.logger.debug('Websocket closed', evt.code)
 
+			// Ignore close events from a socket that has already been replaced
+			// by a new connect() call — the new connection owns the state now.
+			if (this.#websocket !== websocket) {
+				return
+			}
+
+			this.#websocket = undefined
 			this.isConnected = false
 			this.errorMessage = null
 			this.emit('disconnect')
 		}
 
 		websocket.onmessage = (evt) => {
+			// Ignore messages from a stale socket that hasn't closed yet.
+			// Without this, a lingering old connection (e.g. during the close()
+			// handshake on wrongversion) could emit a stale version:result that
+			// interferes with the new connection's handshake.
+			if (this.#websocket !== websocket) {
+				return
+			}
+
 			streamDeck.logger.trace(`receive ${evt.data}`)
 			if (evt.data) {
 				try {
