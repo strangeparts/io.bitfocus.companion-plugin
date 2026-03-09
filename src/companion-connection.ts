@@ -69,6 +69,8 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 	port: number
 
 	private connectTimeout: ReturnType<typeof setTimeout> | null = null
+	private pingInterval: ReturnType<typeof setInterval> | null = null
+	private pongReceived = false
 
 	public isConnected = false
 	public errorMessage: 'wrongversion' | null = null
@@ -115,6 +117,34 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		}
 	}
 
+	private startHeartbeat(): void {
+		this.stopHeartbeat()
+		this.pongReceived = true
+
+		this.pingInterval = setInterval(() => {
+			if (!this.pongReceived) {
+				streamDeck.logger.info('Pong not received, terminating connection')
+				console.log('[COMPANION] Heartbeat timeout, terminating websocket')
+				this.#websocket?.terminate()
+				return
+			}
+
+			this.pongReceived = false
+			try {
+				this.#websocket?.ping()
+			} catch (e) {
+				streamDeck.logger.warn('Error sending ping', e)
+			}
+		}, 15000)
+	}
+
+	private stopHeartbeat(): void {
+		if (this.pingInterval) {
+			clearInterval(this.pingInterval)
+			this.pingInterval = null
+		}
+	}
+
 	apiCommand<T extends keyof CompanionConnectionMessages>(command: T, args: CompanionConnectionMessages[T]) {
 		if (this.#websocket && this.#websocket.readyState == 1) {
 			const sendStr = JSON.stringify({ command: command, arguments: args })
@@ -130,7 +160,8 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		streamDeck.logger.info('Connecting to Companion Instance at', this.address, this.port)
 		let websocket: WebSocket
 
-		// Clean up connect timeout from any previous connection attempt
+		// Clean up timers from any previous connection before opening a new one
+		this.stopHeartbeat()
 		if (this.connectTimeout) {
 			clearTimeout(this.connectTimeout)
 			this.connectTimeout = null
@@ -174,6 +205,12 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 				this.connectTimeout = null
 			}
 			this.isConnected = true
+
+			websocket.on('pong', () => {
+				this.pongReceived = true
+			})
+			this.startHeartbeat()
+
 			this.removeAllListeners('version:result')
 			this.apiCommand('version', { version: 2 })
 			this.once('version:result', (args) => {
@@ -218,6 +255,7 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 				clearTimeout(this.connectTimeout)
 				this.connectTimeout = null
 			}
+			this.stopHeartbeat()
 			this.#websocket = undefined
 			this.isConnected = false
 			this.errorMessage = null
