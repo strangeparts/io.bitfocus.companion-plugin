@@ -68,6 +68,8 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 	address: string
 	port: number
 
+	private connectTimeout: ReturnType<typeof setTimeout> | null = null
+
 	public isConnected = false
 	public errorMessage: 'wrongversion' | null = null
 	public supportsCoordinates = true // TODO - this doesn't make sense to reside here
@@ -128,6 +130,12 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		streamDeck.logger.info('Connecting to Companion Instance at', this.address, this.port)
 		let websocket: WebSocket
 
+		// Clean up connect timeout from any previous connection attempt
+		if (this.connectTimeout) {
+			clearTimeout(this.connectTimeout)
+			this.connectTimeout = null
+		}
+
 		try {
 			if (this.#websocket !== undefined) {
 				streamDeck.logger.debug('Closing existing websocket')
@@ -142,6 +150,15 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 
 		websocket = this.#websocket = new WebSocket('ws://' + this.address + ':' + this.port)
 
+		// Abort connection attempt if it doesn't connect within 10 seconds
+		this.connectTimeout = setTimeout(() => {
+			if (!this.isConnected) {
+				streamDeck.logger.info('Connection timeout, aborting')
+				console.log('[COMPANION] Connection timeout after 10s, terminating')
+				websocket.terminate()
+			}
+		}, 10000)
+
 		websocket.onopen = () => {
 			// Ignore if this socket was replaced by a newer connect() call
 			if (this.#websocket !== websocket) {
@@ -152,6 +169,10 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 			// Websocket is connected
 			console.log('[COMPANION]***** WEBSOCKET CONNECTED ****')
 			streamDeck.logger.debug('Websocket connected')
+			if (this.connectTimeout) {
+				clearTimeout(this.connectTimeout)
+				this.connectTimeout = null
+			}
 			this.isConnected = true
 			this.removeAllListeners('version:result')
 			this.apiCommand('version', { version: 2 })
@@ -193,6 +214,10 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 				return
 			}
 
+			if (this.connectTimeout) {
+				clearTimeout(this.connectTimeout)
+				this.connectTimeout = null
+			}
 			this.#websocket = undefined
 			this.isConnected = false
 			this.errorMessage = null
