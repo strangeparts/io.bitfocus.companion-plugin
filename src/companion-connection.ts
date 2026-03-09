@@ -68,6 +68,9 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 	address: string
 	port: number
 
+	private pingInterval: ReturnType<typeof setInterval> | null = null
+	private pongReceived = false
+
 	public isConnected = false
 	public errorMessage: 'wrongversion' | null = null
 	public supportsCoordinates = true // TODO - this doesn't make sense to reside here
@@ -111,6 +114,34 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		}
 	}
 
+	private startHeartbeat(): void {
+		this.stopHeartbeat()
+		this.pongReceived = true
+
+		this.pingInterval = setInterval(() => {
+			if (!this.pongReceived) {
+				streamDeck.logger.info('Pong not received, terminating connection')
+				console.log('[COMPANION] Heartbeat timeout, terminating websocket')
+				this.#websocket?.terminate()
+				return
+			}
+
+			this.pongReceived = false
+			try {
+				this.#websocket?.ping()
+			} catch (e) {
+				streamDeck.logger.warn('Error sending ping', e)
+			}
+		}, 15000)
+	}
+
+	private stopHeartbeat(): void {
+		if (this.pingInterval) {
+			clearInterval(this.pingInterval)
+			this.pingInterval = null
+		}
+	}
+
 	apiCommand<T extends keyof CompanionConnectionMessages>(command: T, args: CompanionConnectionMessages[T]) {
 		if (this.#websocket && this.#websocket.readyState == 1) {
 			const sendStr = JSON.stringify({ command: command, arguments: args })
@@ -125,6 +156,9 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 		console.log('cc: connect')
 		streamDeck.logger.info('Connecting to Companion Instance at', this.address, this.port)
 		let websocket: WebSocket
+
+		// Clean up heartbeat from any previous connection before opening a new one
+		this.stopHeartbeat()
 
 		try {
 			if (this.#websocket !== undefined) {
@@ -144,6 +178,12 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 			console.log('[COMPANION]***** WEBSOCKET CONNECTED ****')
 			streamDeck.logger.debug('Websocket connected')
 			this.isConnected = true
+
+			websocket.on('pong', () => {
+				this.pongReceived = true
+			})
+			this.startHeartbeat()
+
 			this.removeAllListeners('version:result')
 			this.apiCommand('version', { version: 2 })
 			this.once('version:result', (args) => {
@@ -178,6 +218,7 @@ class CompanionConnection extends EventEmitter<CompanionConnectionEvents> {
 			console.log('[COMPANION]***** WEBSOCKET CLOSED **** reason:', evt.code)
 			streamDeck.logger.debug('Websocket closed', evt.code)
 
+			this.stopHeartbeat()
 			this.isConnected = false
 			this.errorMessage = null
 			this.emit('disconnect')
